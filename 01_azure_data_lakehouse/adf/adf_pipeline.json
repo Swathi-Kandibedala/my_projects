@@ -1,0 +1,156 @@
+{
+    "name": "PL_Ingest_And_Transform_Retail_Data",
+    "properties": {
+        "description": "Orchestrates copy of raw retail transactions from REST API to ADLS Gen2, and triggers Azure Databricks Medallion processing.",
+        "activities": [
+            {
+                "name": "Copy_API_To_Bronze_ADLS",
+                "type": "Copy",
+                "dependsOn": [],
+                "policy": {
+                    "timeout": "0.12:00:00",
+                    "retry": 3,
+                    "retryIntervalInSeconds": 30,
+                    "secureOutput": false,
+                    "secureInput": false
+                },
+                "userProperties": [],
+                "typeProperties": {
+                    "source": {
+                        "type": "RestSource",
+                        "httpRequestTimeout": "00:05:00",
+                        "requestMethod": "GET"
+                    },
+                    "sink": {
+                        "type": "DelimitedTextSink",
+                        "storeSettings": {
+                            "type": "AzureBlobFSWriteSettings"
+                        },
+                        "formatSettings": {
+                            "type": "DelimitedTextWriteSettings",
+                            "quoteChar": "\"",
+                            "escapeChar": "\\",
+                            "firstRowAsHeader": true
+                        }
+                    },
+                    "enableStaging": false,
+                    "translator": {
+                        "type": "TabularTranslator",
+                        "mappings": [
+                            {
+                                "source": { "path": "$['transaction_id']" },
+                                "sink": { "name": "TransactionID", "type": "String" }
+                            },
+                            {
+                                "source": { "path": "$['customer_id']" },
+                                "sink": { "name": "CustomerID", "type": "String" }
+                            },
+                            {
+                                "source": { "path": "$['store_id']" },
+                                "sink": { "name": "StoreID", "type": "String" }
+                            },
+                            {
+                                "source": { "path": "$['unit_price']" },
+                                "sink": { "name": "UnitPrice", "type": "Double" }
+                            },
+                            {
+                                "source": { "path": "$['quantity']" },
+                                "sink": { "name": "Quantity", "type": "Int32" }
+                            },
+                            {
+                                "source": { "path": "$['transaction_time']" },
+                                "sink": { "name": "TransactionTime", "type": "String" }
+                            }
+                        ]
+                    }
+                },
+                "inputs": [
+                    {
+                        "referenceName": "DS_REST_Retail_Source",
+                        "type": "DatasetReference"
+                    }
+                ],
+                "outputs": [
+                    {
+                        "referenceName": "DS_ADLS_Bronze_CSV",
+                        "type": "DatasetReference",
+                        "parameters": {
+                            "DirectoryPath": "retail/sales_raw",
+                            "FileName": {
+                                "value": "@concat('sales_', formatDateTime(trigger().startTime, 'yyyyMMdd_HHmmss'), '.csv')",
+                                "type": "Expression"
+                            }
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "DB_Bronze_To_Silver",
+                "type": "DatabricksNotebook",
+                "dependsOn": [
+                    {
+                        "activity": "Copy_API_To_Bronze_ADLS",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "policy": {
+                    "timeout": "0.12:00:00",
+                    "retry": 1,
+                    "retryIntervalInSeconds": 60,
+                    "secureOutput": false,
+                    "secureInput": false
+                },
+                "userProperties": [],
+                "typeProperties": {
+                    "notebookPath": "/Shared/01_azure_data_lakehouse/notebooks/bronze_to_silver",
+                    "baseParameters": {
+                        "input_path": {
+                            "value": "@concat('dbfs:/mnt/bronze/retail/sales_raw')",
+                            "type": "Expression"
+                        },
+                        "output_path": {
+                            "value": "@concat('dbfs:/mnt/silver/retail/sales_clean')",
+                            "type": "Expression"
+                        }
+                    }
+                },
+                "linkedServiceName": {
+                    "referenceName": "LS_AzureDatabricks_LinkedService",
+                    "type": "LinkedServiceReference"
+                }
+            },
+            {
+                "name": "DB_Silver_To_Gold",
+                "type": "DatabricksNotebook",
+                "dependsOn": [
+                    {
+                        "activity": "DB_Bronze_To_Silver",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "policy": {
+                    "timeout": "0.02:00:00",
+                    "retry": 0,
+                    "secureOutput": false,
+                    "secureInput": false
+                },
+                "userProperties": [],
+                "typeProperties": {
+                    "notebookPath": "/Shared/01_azure_data_lakehouse/notebooks/silver_to_gold"
+                },
+                "linkedServiceName": {
+                    "referenceName": "LS_AzureDatabricks_LinkedService",
+                    "type": "LinkedServiceReference"
+                }
+            }
+        ],
+        "annotations": [
+            "Medallion",
+            "Retail"
+        ]
+    }
+}
